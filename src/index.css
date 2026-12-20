@@ -1,0 +1,67 @@
+@import "tailwindcss";
+
+@theme {
+  --font-arcade: "Press Start 2P", ui-monospace, SFMono-Regular, Menlo, monospace;
+  --font-sans: "Noto Sans KR", system-ui, -apple-system, sans-serif;
+}
+
+:root {
+  color-scheme: dark;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  background-color: #05060b;
+  overflow: hidden;
+  font-family: var(--font-sans);
+}
+
+.arcade-canvas {
+  image-rendering: -moz-crisp-edges;
+  image-rendering: -webkit-crisp-edges;
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+  filter: contrast(1.06) saturate(1.12) drop-shadow(0 0 18px rgba(48, 128, 255, 0.16));
+}
+
+.crt-scanlines {
+  background:
+    repeating-linear-gradient(
+      to bottom,
+      rgba(0, 0, 0, 0) 0px,
+      rgba(0, 0, 0, 0) 1px,
+      rgba(0, 0, 0, 0.24) 2px,
+      rgba(0, 0, 0, 0.24) 3px
+    ),
+    radial-gradient(
+      ellipse at center,
+      rgba(0, 0, 0, 0) 58%,
+      rgba(0, 0, 0, 0.48) 100%
+    );
+}
+
+.crt-bloom {
+  background: radial-gradient(
+    ellipse at 50% 45%,
+    rgba(64, 140, 255, 0.08) 0%,
+    rgba(0, 0, 0, 0) 68%
+  );
+}
+
+.crt-glass {
+  box-shadow:
+    inset 0 0 28px rgba(0, 0, 0, 0.72),
+    inset 0 1px 0 rgba(255, 255, 255, 0.08),
+    0 24px 60px rgba(0, 0, 0, 0.75),
+    0 0 42px rgba(42, 92, 190, 0.12);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .crt-scanlines {
+    opacity: 0.45;
+  }
+}

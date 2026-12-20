@@ -1,0 +1,6 @@
+{
+  "name": "GALACTIC 81",
+  "description": "1981년 오락실 원작 감성을 16x16 도트, 16방향 회전, 정밀 베지어 궤적, 칩튠 사운드로 복원한 아케이드 슈팅 게임",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
