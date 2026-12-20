@@ -178,5 +178,6 @@ export interface EngineSnapshot {
   credits: number;
   dual: boolean;
   muted: boolean;
+  autoFire: boolean;
   isChallenge: boolean;
 }

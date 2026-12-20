@@ -179,7 +179,7 @@ export class ArcadeAudio {
   }
 
   playShot(): void {
-    this.tone(1180, 0, 0.065, 0.16, 'square', 340);
+    this.tone(1180, 0, 0.05, 0.11, 'square', 360);
   }
 
   /** Metallic clink when hitting armored Green Boss Galaga (2 HP -> 1 HP) */

@@ -45,6 +45,8 @@ const FORMATION_CENTER_X = SCREEN_W / 2;
 const COL_SPACING = 25.5;
 const ROW_BASE_Y = 78;
 const ROW_SPACING = 24;
+const RAPID_FIRE_COOLDOWN = 0.095;
+const MAX_ACTIVE_SHOT_PAIRS = 6;
 
 interface InputState {
   left: boolean;
@@ -147,6 +149,8 @@ export class GalacticEngine {
   private bannerTimer = 0;
 
   private input: InputState = { left: false, right: false, fire: false };
+  private autoFire = true;
+  private targetX: number | null = null;
   private demoAiFireTimer = 0;
   private demoAiTargetX = FORMATION_CENTER_X;
   private castPreviewClock = 0;
@@ -227,10 +231,28 @@ export class GalacticEngine {
   }
 
   setInput(patch: Partial<InputState>): void {
+    if (patch.left || patch.right) {
+      // Yield touch-drag positioning immediately when keyboard or directional button is pressed
+      this.targetX = null;
+    }
     if (patch.fire && !this.input.fire && this.mode === 'PLAYING') {
       this.pendingFireTap = true;
     }
     this.input = { ...this.input, ...patch };
+  }
+
+  setTargetX(x: number | null): void {
+    if (x === null || !Number.isFinite(x)) {
+      this.targetX = null;
+      return;
+    }
+    this.audio.unlock();
+    this.targetX = x;
+  }
+
+  toggleAutoFire(): void {
+    this.autoFire = !this.autoFire;
+    this.emitSnapshot();
   }
 
   insertCoin(): void {
@@ -288,6 +310,7 @@ export class GalacticEngine {
     this.hasCapturedShip = false;
     this.capturedBossId = null;
     this.shipX = FORMATION_CENTER_X;
+    this.targetX = null;
     this.invulnTimer = 2.0;
     this.playerRespawnTimer = 0;
     this.playerHidden = false;
@@ -638,6 +661,7 @@ export class GalacticEngine {
       credits: this.credits,
       dual: this.dual,
       muted: this.audio.isMuted(),
+      autoFire: this.autoFire,
       isChallenge: this.isChallengeStage(this.stage),
     });
   }
@@ -826,14 +850,27 @@ export class GalacticEngine {
     const minX = this.dual ? PLAYER_MIN_X_DUAL : PLAYER_MIN_X_SINGLE;
     const maxX = this.dual ? PLAYER_MAX_X_DUAL : PLAYER_MAX_X_SINGLE;
 
-    if (this.input.left) this.shipX -= PLAYER_SPEED * dt;
-    if (this.input.right) this.shipX += PLAYER_SPEED * dt;
+    if (this.input.left || this.input.right) {
+      if (this.input.left) this.shipX -= PLAYER_SPEED * dt;
+      if (this.input.right) this.shipX += PLAYER_SPEED * dt;
+    } else if (this.targetX !== null) {
+      // Smooth responsive horizontal tracking for mobile/pointer drag
+      const clampedTarget = Math.max(minX, Math.min(maxX, this.targetX));
+      const diff = clampedTarget - this.shipX;
+      const maxStep = Math.max(Math.abs(diff) * 0.55, PLAYER_SPEED * 2.4 * dt);
+      if (Math.abs(diff) <= maxStep) {
+        this.shipX = clampedTarget;
+      } else {
+        this.shipX += Math.sign(diff) * maxStep;
+      }
+    }
     this.shipX = Math.max(minX, Math.min(maxX, this.shipX));
 
-    // Classic rapid-tap OR steady hold fire with strict 2-shot/2-pair on-screen limit
-    const wantsFire = this.input.fire;
-    const edgeTrigger = (wantsFire && !this.fireHeldLastFrame) || this.pendingFireTap;
-    this.fireHeldLastFrame = wantsFire;
+    // Rapid auto-fire by default (plus manual Space/Z/Shift always works)
+    const manualFire = this.input.fire;
+    const wantsFire = this.autoFire || manualFire;
+    const edgeTrigger = (manualFire && !this.fireHeldLastFrame) || this.pendingFireTap;
+    this.fireHeldLastFrame = manualFire;
 
     if ((edgeTrigger || (wantsFire && this.shotCooldown <= 0)) && this.canFireShot()) {
       this.pendingFireTap = false;
@@ -845,20 +882,20 @@ export class GalacticEngine {
 
   private canFireShot(): boolean {
     const activePairs = new Set(this.shots.map((s) => s.pairId)).size;
-    return activePairs < 2;
+    return activePairs < MAX_ACTIVE_SHOT_PAIRS;
   }
 
   private firePlayerShot(): void {
     const pairId = ++this.shotPairCounter;
     if (this.dual) {
-      this.shots.push({ x: this.shipX - DUAL_OFFSET, y: PLAYER_Y - 12, vy: -435, pairId });
-      this.shots.push({ x: this.shipX + DUAL_OFFSET, y: PLAYER_Y - 12, vy: -435, pairId });
+      this.shots.push({ x: this.shipX - DUAL_OFFSET, y: PLAYER_Y - 12, vy: -455, pairId });
+      this.shots.push({ x: this.shipX + DUAL_OFFSET, y: PLAYER_Y - 12, vy: -455, pairId });
       if (this.mode !== 'ATTRACT_DEMO') this.shotsFired += 2;
     } else {
-      this.shots.push({ x: this.shipX, y: PLAYER_Y - 12, vy: -435, pairId });
+      this.shots.push({ x: this.shipX, y: PLAYER_Y - 12, vy: -455, pairId });
       if (this.mode !== 'ATTRACT_DEMO') this.shotsFired += 1;
     }
-    this.shotCooldown = 0.16;
+    this.shotCooldown = RAPID_FIRE_COOLDOWN;
     if (this.mode !== 'ATTRACT_DEMO') {
       this.audio.playShot();
     }

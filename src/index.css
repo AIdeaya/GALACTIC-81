@@ -17,7 +17,19 @@ body,
   padding: 0;
   background-color: #05060b;
   overflow: hidden;
+  overscroll-behavior: none;
+  touch-action: manipulation;
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
   font-family: var(--font-sans);
+}
+
+.safe-shell {
+  padding-top: max(0.5rem, env(safe-area-inset-top));
+  padding-bottom: max(0.625rem, env(safe-area-inset-bottom));
+  padding-left: max(0.625rem, env(safe-area-inset-left));
+  padding-right: max(0.625rem, env(safe-area-inset-right));
 }
 
 .arcade-canvas {
