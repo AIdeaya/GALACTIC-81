@@ -46,8 +46,8 @@ const FORMATION_CENTER_X = SCREEN_W / 2;
 const COL_SPACING = 25.5;
 const ROW_BASE_Y = 78;
 const ROW_SPACING = 24;
-const RAPID_FIRE_COOLDOWN = 0.128; // midpoint between original 0.16s and fast 0.095s
-const MAX_ACTIVE_SHOT_PAIRS = 4; // midpoint between original 2 and fast 6
+const RAPID_FIRE_COOLDOWN = 0.18; // ~5.5 shots/sec for balanced tension
+const MAX_ACTIVE_SHOT_PAIRS = 3;
 
 interface InputState {
   left: boolean;
