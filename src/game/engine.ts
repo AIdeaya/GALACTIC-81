@@ -41,12 +41,13 @@ import {
 } from './types';
 
 const FIXED_DT = 1 / 60;
+const RENDER_SCALE = 2; // HiDPI crisp backing store (672x864)
 const FORMATION_CENTER_X = SCREEN_W / 2;
 const COL_SPACING = 25.5;
 const ROW_BASE_Y = 78;
 const ROW_SPACING = 24;
-const RAPID_FIRE_COOLDOWN = 0.095;
-const MAX_ACTIVE_SHOT_PAIRS = 6;
+const RAPID_FIRE_COOLDOWN = 0.128; // midpoint between original 0.16s and fast 0.095s
+const MAX_ACTIVE_SHOT_PAIRS = 4; // midpoint between original 2 and fast 6
 
 interface InputState {
   left: boolean;
@@ -78,6 +79,26 @@ interface RescueSequence {
   angle: number;
   stage: 'descend' | 'align' | 'dock';
   timer: number;
+}
+
+interface Particle {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  life: number;
+  maxLife: number;
+  size: number;
+  color: string;
+}
+
+interface Shockwave {
+  x: number;
+  y: number;
+  life: number;
+  maxLife: number;
+  maxRadius: number;
+  color: string;
 }
 
 export class GalacticEngine {
@@ -126,6 +147,8 @@ export class GalacticEngine {
   private shots: PlayerShot[] = [];
   private bombs: EnemyBomb[] = [];
   private explosions: Explosion[] = [];
+  private particles: Particle[] = [];
+  private shockwaves: Shockwave[] = [];
   private popups: ScorePopup[] = [];
   private stars: Star[] = [];
   private beam: TractorBeam | null = null;
@@ -157,12 +180,14 @@ export class GalacticEngine {
 
   constructor(canvas: HTMLCanvasElement, onSnapshot: (snap: EngineSnapshot) => void) {
     this.canvas = canvas;
-    this.canvas.width = SCREEN_W;
-    this.canvas.height = SCREEN_H;
+    this.canvas.width = SCREEN_W * RENDER_SCALE;
+    this.canvas.height = SCREEN_H * RENDER_SCALE;
     const ctx = canvas.getContext('2d');
     if (!ctx) throw new Error('Could not initialize 2D context');
     this.ctx = ctx;
-    this.ctx.imageSmoothingEnabled = false;
+    this.ctx.setTransform(RENDER_SCALE, 0, 0, RENDER_SCALE, 0, 0);
+    this.ctx.imageSmoothingEnabled = true;
+    this.ctx.imageSmoothingQuality = 'high';
     this.atlas = getSpriteAtlas();
     this.audio = new ArcadeAudio();
     this.onSnapshot = onSnapshot;
@@ -322,6 +347,8 @@ export class GalacticEngine {
     this.shots = [];
     this.bombs = [];
     this.explosions = [];
+    this.particles = [];
+    this.shockwaves = [];
     this.popups = [];
     this.beam = null;
     this.captureSeq = null;
@@ -696,13 +723,25 @@ export class GalacticEngine {
       }
     }
 
-    // Update explosions & popups
+    // Update explosions, particles, shockwaves & popups
     for (const ex of this.explosions) ex.timer += dt;
     this.explosions = this.explosions.filter((ex) => ex.timer < ex.duration);
 
+    for (const pt of this.particles) {
+      pt.x += pt.vx * dt;
+      pt.y += pt.vy * dt;
+      pt.vx *= 0.96;
+      pt.vy *= 0.96;
+      pt.life += dt;
+    }
+    this.particles = this.particles.filter((pt) => pt.life < pt.maxLife);
+
+    for (const sw of this.shockwaves) sw.life += dt;
+    this.shockwaves = this.shockwaves.filter((sw) => sw.life < sw.maxLife);
+
     for (const p of this.popups) {
       p.timer += dt;
-      p.y -= 15 * dt;
+      p.y -= 18 * dt;
     }
     this.popups = this.popups.filter((p) => p.timer < p.duration);
 
@@ -888,11 +927,11 @@ export class GalacticEngine {
   private firePlayerShot(): void {
     const pairId = ++this.shotPairCounter;
     if (this.dual) {
-      this.shots.push({ x: this.shipX - DUAL_OFFSET, y: PLAYER_Y - 12, vy: -455, pairId });
-      this.shots.push({ x: this.shipX + DUAL_OFFSET, y: PLAYER_Y - 12, vy: -455, pairId });
+      this.shots.push({ x: this.shipX - DUAL_OFFSET, y: PLAYER_Y - 12, vy: -445, pairId });
+      this.shots.push({ x: this.shipX + DUAL_OFFSET, y: PLAYER_Y - 12, vy: -445, pairId });
       if (this.mode !== 'ATTRACT_DEMO') this.shotsFired += 2;
     } else {
-      this.shots.push({ x: this.shipX, y: PLAYER_Y - 12, vy: -455, pairId });
+      this.shots.push({ x: this.shipX, y: PLAYER_Y - 12, vy: -445, pairId });
       if (this.mode !== 'ATTRACT_DEMO') this.shotsFired += 1;
     }
     this.shotCooldown = RAPID_FIRE_COOLDOWN;
@@ -1518,8 +1557,17 @@ export class GalacticEngine {
           if (!isDemo) this.hits++;
 
           if (e.hp > 0) {
-            // Armored green Boss damaged -> electric blue!
+            // Armored green Boss damaged -> electric blue with shield spark burst!
             if (!isDemo) this.audio.playBossHit();
+            this.spawnParticles(e.x, e.y, 12, ['#7effd4', '#5ce8ff', '#ffffff'], 95);
+            this.shockwaves.push({
+              x: e.x,
+              y: e.y,
+              life: 0,
+              maxLife: 0.28,
+              maxRadius: 24,
+              color: '#5ce8ff',
+            });
           } else {
             this.handleEnemyKilled(e, isDemo);
           }
@@ -1764,43 +1812,153 @@ export class GalacticEngine {
     }
   }
 
+  private spawnParticles(
+    x: number,
+    y: number,
+    count: number,
+    colors: string[],
+    speed: number
+  ): void {
+    for (let i = 0; i < count; i++) {
+      const a = Math.random() * Math.PI * 2;
+      const spd = speed * (0.35 + Math.random() * 0.9);
+      this.particles.push({
+        x,
+        y,
+        vx: Math.cos(a) * spd,
+        vy: Math.sin(a) * spd,
+        life: 0,
+        maxLife: 0.28 + Math.random() * 0.34,
+        size: 1.2 + Math.random() * 2.1,
+        color: colors[i % colors.length],
+      });
+    }
+    if (this.particles.length > 260) {
+      this.particles.splice(0, this.particles.length - 260);
+    }
+  }
+
   private spawnExplosion(x: number, y: number, isPlayer: boolean): void {
     this.explosions.push({
       x,
       y,
       timer: 0,
-      duration: isPlayer ? 0.65 : 0.36,
+      duration: isPlayer ? 0.68 : 0.42,
       isPlayer,
     });
+    this.shockwaves.push({
+      x,
+      y,
+      life: 0,
+      maxLife: isPlayer ? 0.62 : 0.36,
+      maxRadius: isPlayer ? 48 : 28,
+      color: isPlayer ? '#5ce8ff' : '#ffd25c',
+    });
+    this.spawnParticles(
+      x,
+      y,
+      isPlayer ? 28 : 14,
+      isPlayer
+        ? ['#ffffff', '#ffe052', '#ff4270', '#5ce8ff']
+        : ['#ffffff', '#ffe052', '#ff5ea8', '#5ce8ff'],
+      isPlayer ? 155 : 115
+    );
   }
 
   // ==================== RENDERING ====================
 
   private render(): void {
     const ctx = this.ctx;
-    ctx.imageSmoothingEnabled = false;
+    ctx.setTransform(RENDER_SCALE, 0, 0, RENDER_SCALE, 0, 0);
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
 
     ctx.save();
     if (this.shakeTimer > 0) {
-      const mag = this.shakeTimer > 0.15 ? 2 : 1;
-      const sx = Math.round((Math.random() - 0.5) * mag * 2);
-      const sy = Math.round((Math.random() - 0.5) * mag * 2);
+      const mag = this.shakeTimer > 0.15 ? 3.2 : 1.5;
+      const sx = (Math.random() - 0.5) * mag * 2;
+      const sy = (Math.random() - 0.5) * mag * 2;
       ctx.translate(sx, sy);
     }
 
-    // Deep pitch-black arcade space
-    ctx.fillStyle = '#000000';
-    ctx.fillRect(-4, -4, SCREEN_W + 8, SCREEN_H + 8);
+    // Modern deep-space cosmic backdrop gradient
+    const bgGrad = ctx.createLinearGradient(0, 0, 0, SCREEN_H);
+    bgGrad.addColorStop(0, '#04081a');
+    bgGrad.addColorStop(0.5, '#070f28');
+    bgGrad.addColorStop(1, '#040614');
+    ctx.fillStyle = bgGrad;
+    ctx.fillRect(-6, -6, SCREEN_W + 12, SCREEN_H + 12);
 
-    // 3-layer twinkling starfield
-    for (const s of this.stars) {
-      const blink = Math.sin(this.clock * s.blinkRate + s.phase);
-      if (blink < -0.55) continue;
-      ctx.fillStyle = s.color;
-      ctx.fillRect(Math.round(s.x), Math.round(s.y), s.size, s.size);
+    // Drifting ambient nebula clouds
+    const n1x = SCREEN_W * 0.28 + Math.sin(this.clock * 0.16) * 28;
+    const n1y = SCREEN_H * 0.26 + Math.cos(this.clock * 0.12) * 20;
+    const neb1 = ctx.createRadialGradient(n1x, n1y, 12, n1x, n1y, 185);
+    neb1.addColorStop(0, 'rgba(64, 98, 255, 0.20)');
+    neb1.addColorStop(0.55, 'rgba(108, 42, 200, 0.08)');
+    neb1.addColorStop(1, 'rgba(0, 0, 0, 0)');
+    ctx.fillStyle = neb1;
+    ctx.fillRect(0, 0, SCREEN_W, SCREEN_H);
+
+    const n2x = SCREEN_W * 0.74 + Math.cos(this.clock * 0.13) * 26;
+    const n2y = SCREEN_H * 0.68 + Math.sin(this.clock * 0.17) * 24;
+    const neb2 = ctx.createRadialGradient(n2x, n2y, 10, n2x, n2y, 175);
+    neb2.addColorStop(0, 'rgba(0, 210, 255, 0.16)');
+    neb2.addColorStop(0.5, 'rgba(255, 42, 128, 0.07)');
+    neb2.addColorStop(1, 'rgba(0, 0, 0, 0)');
+    ctx.fillStyle = neb2;
+    ctx.fillRect(0, 0, SCREEN_W, SCREEN_H);
+
+    // Subtle glowing horizon grid pulse during challenge warp
+    if (this.starSpeedMult > 1.2) {
+      ctx.save();
+      ctx.globalAlpha = 0.16;
+      const warpGrad = ctx.createLinearGradient(0, 0, 0, SCREEN_H);
+      warpGrad.addColorStop(0, '#5ce8ff');
+      warpGrad.addColorStop(1, 'rgba(92,232,255,0)');
+      ctx.strokeStyle = warpGrad;
+      ctx.lineWidth = 1;
+      for (let i = 0; i < 6; i++) {
+        const x = 36 + i * 52;
+        ctx.beginPath();
+        ctx.moveTo(x, 0);
+        ctx.lineTo(x, SCREEN_H);
+        ctx.stroke();
+      }
+      ctx.restore();
     }
 
-    // Top HUD (always shown like real arcade CRT)
+    // Multi-layer glowing parallax starfield with warp streaks
+    for (const s of this.stars) {
+      const blink = Math.sin(this.clock * s.blinkRate + s.phase);
+      const alpha = Math.max(0.18, 0.55 + blink * 0.45);
+      ctx.save();
+      ctx.globalAlpha = alpha;
+      ctx.fillStyle = s.color;
+      if (this.starSpeedMult > 1.15 && s.size >= 2) {
+        const streakLen = Math.min(18, s.speed * 0.2);
+        const sg = ctx.createLinearGradient(s.x, s.y - streakLen, s.x, s.y);
+        sg.addColorStop(0, 'rgba(255,255,255,0)');
+        sg.addColorStop(1, s.color);
+        ctx.strokeStyle = sg;
+        ctx.lineWidth = 1.4;
+        ctx.beginPath();
+        ctx.moveTo(s.x, s.y - streakLen);
+        ctx.lineTo(s.x, s.y);
+        ctx.stroke();
+      }
+      ctx.beginPath();
+      ctx.arc(s.x, s.y, s.size === 2 ? 1.35 : 0.85, 0, Math.PI * 2);
+      ctx.fill();
+      if (s.size === 2 && blink > 0.3) {
+        ctx.globalAlpha = alpha * 0.4;
+        ctx.beginPath();
+        ctx.arc(s.x, s.y, 3.2, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+
+    // Top HUD
     this.drawTopHud(ctx);
 
     if (this.mode === 'ATTRACT_TITLE') {
@@ -1814,9 +1972,9 @@ export class GalacticEngine {
     } else {
       this.drawPlayfield(ctx);
       if (this.mode === 'PAUSED') {
-        ctx.fillStyle = 'rgba(0, 0, 0, 0.58)';
+        ctx.fillStyle = 'rgba(4, 8, 24, 0.62)';
         ctx.fillRect(0, 0, SCREEN_W, SCREEN_H);
-        this.pixelText(ctx, 'PAUSED', SCREEN_W / 2, 219, 15, '#ffe038', 'center');
+        this.pixelText(ctx, 'PAUSED', SCREEN_W / 2, 214, 22, '#ffe052', 'center', true);
       }
     }
 
@@ -1827,30 +1985,48 @@ export class GalacticEngine {
   }
 
   private drawTopHud(ctx: CanvasRenderingContext2D): void {
-    const show1Up = this.mode === 'ATTRACT_TITLE' || Math.floor(this.clock * 4) % 2 === 0 || this.mode === 'PAUSED';
-    if (show1Up) {
-      this.pixelText(ctx, '1UP', 45, 15, 10, '#ff2a3c', 'center');
-    }
-    this.pixelText(ctx, String(this.score).padStart(6, '0'), 82, 29, 10, '#f5f7ff', 'right');
+    // Sleek translucent top HUD strip
+    const hudGrad = ctx.createLinearGradient(0, 0, 0, 42);
+    hudGrad.addColorStop(0, 'rgba(6, 12, 32, 0.82)');
+    hudGrad.addColorStop(1, 'rgba(6, 12, 32, 0)');
+    ctx.fillStyle = hudGrad;
+    ctx.fillRect(0, 0, SCREEN_W, 42);
 
-    this.pixelText(ctx, 'HIGH SCORE', SCREEN_W / 2, 15, 10, '#ff2a3c', 'center');
-    this.pixelText(ctx, String(this.highScore).padStart(6, '0'), SCREEN_W / 2, 29, 10, '#f5f7ff', 'center');
+    const show1Up =
+      this.mode === 'ATTRACT_TITLE' || Math.floor(this.clock * 4) % 2 === 0 || this.mode === 'PAUSED';
+    if (show1Up) {
+      this.pixelText(ctx, 'SCORE', 46, 13, 8.5, '#ff4d7d', 'center', true);
+    }
+    this.pixelText(ctx, String(this.score).padStart(6, '0'), 86, 27, 11.5, '#f2f7ff', 'right');
+
+    this.pixelText(ctx, 'HIGH SCORE', SCREEN_W / 2, 13, 8.5, '#5ce8ff', 'center', true);
+    this.pixelText(ctx, String(this.highScore).padStart(6, '0'), SCREEN_W / 2, 27, 11.5, '#ffe66d', 'center');
 
     if (this.mode === 'ATTRACT_DEMO') {
-      this.pixelText(ctx, 'DEMO', 294, 29, 9, '#5ce8ff', 'center');
+      this.pixelText(ctx, 'DEMO', 292, 24, 9.5, '#5ce8ff', 'center', true);
+    } else if (this.mode !== 'ATTRACT_TITLE' && this.mode !== 'ATTRACT_CAST') {
+      this.pixelText(ctx, 'STAGE', 292, 13, 8.5, '#7c96cc', 'center');
+      this.pixelText(ctx, String(this.stage).padStart(2, '0'), 292, 27, 11.5, '#f2f7ff', 'center');
     }
   }
 
   private drawBottomHud(ctx: CanvasRenderingContext2D): void {
+    const botGrad = ctx.createLinearGradient(0, SCREEN_H - 38, 0, SCREEN_H);
+    botGrad.addColorStop(0, 'rgba(6, 12, 32, 0)');
+    botGrad.addColorStop(1, 'rgba(6, 12, 32, 0.85)');
+    ctx.fillStyle = botGrad;
+    ctx.fillRect(0, SCREEN_H - 38, SCREEN_W, 38);
+
     if (this.mode === 'ATTRACT_TITLE' || this.mode === 'ATTRACT_CAST') {
       this.pixelText(
         ctx,
         `CREDIT ${String(this.credits).padStart(2, '0')}`,
-        15,
+        14,
         SCREEN_H - 14,
         10,
-        '#f5f7ff',
-        'left'
+        '#c6e6ff',
+        'left',
+        true
       );
       return;
     }
@@ -1858,10 +2034,10 @@ export class GalacticEngine {
     // Reserve lives icons (left)
     const iconCount = Math.min(6, Math.max(0, this.lives - 1));
     for (let i = 0; i < iconCount; i++) {
-      drawFighterSprite(ctx, this.atlas, 18 + i * 21, SCREEN_H - 18, 0, false, 0.72);
+      drawFighterSprite(ctx, this.atlas, 19 + i * 21, SCREEN_H - 16, 0, false, 0.56);
     }
 
-    // Stage badges (right, greedy breakdown: 50, 30, 20, 10, 5, 1)
+    // Modern stage badges (right, greedy breakdown: 50, 30, 20, 10, 5, 1)
     let rem = this.stage;
     const flags: HTMLCanvasElement[] = [];
     const defs: [number, HTMLCanvasElement][] = [
@@ -1879,16 +2055,38 @@ export class GalacticEngine {
       }
     }
 
-    let rx = SCREEN_W - 15;
+    let rx = SCREEN_W - 12;
     for (let i = 0; i < flags.length; i++) {
       const f = flags[i];
-      rx -= f.width + 3;
-      ctx.drawImage(f, Math.round(rx), SCREEN_H - 25);
+      const fw = f.width / 2;
+      const fh = f.height / 2;
+      rx -= fw + 2;
+      ctx.drawImage(f, rx, SCREEN_H - 24, fw, fh);
+    }
+  }
+
+  private drawThruster(ctx: CanvasRenderingContext2D, x: number, y: number): void {
+    const flick = 0.78 + Math.sin(this.clock * 48 + x) * 0.22;
+    for (const ox of [-3.9, 3.9]) {
+      const gx = x + ox;
+      const len = (10 + flick * 7);
+      const grad = ctx.createLinearGradient(gx, y + 9, gx, y + 9 + len);
+      grad.addColorStop(0, 'rgba(255, 255, 255, 0.95)');
+      grad.addColorStop(0.32, 'rgba(72, 232, 255, 0.85)');
+      grad.addColorStop(0.75, 'rgba(42, 120, 255, 0.35)');
+      grad.addColorStop(1, 'rgba(42, 120, 255, 0)');
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.moveTo(gx - 2.3, y + 9.5);
+      ctx.lineTo(gx + 2.3, y + 9.5);
+      ctx.lineTo(gx, y + 9.5 + len);
+      ctx.closePath();
+      ctx.fill();
     }
   }
 
   private drawPlayfield(ctx: CanvasRenderingContext2D): void {
-    // Tractor beam drawn beneath fighter & boss
+    // Volumetric tractor beam drawn beneath fighter & boss
     if (this.beam) {
       this.drawTractorBeam(ctx, this.beam);
     }
@@ -1899,13 +2097,23 @@ export class GalacticEngine {
       const wingFrame = Math.floor(e.wingPhase) % 2;
       drawEnemySprite(ctx, this.atlas, e.type, e.hp, e.x, e.y, e.angle16, wingFrame);
 
-      if (e.morphFlashTimer > 0 && Math.floor(this.clock * 20) % 2 === 0) {
-        ctx.fillStyle = 'rgba(255, 255, 255, 0.65)';
-        ctx.fillRect(Math.round(e.x - 11), Math.round(e.y - 11), 22, 22);
+      if (e.morphFlashTimer > 0) {
+        const pulse = 0.35 + Math.abs(Math.sin(this.clock * 22)) * 0.55;
+        ctx.save();
+        ctx.globalCompositeOperation = 'lighter';
+        const mg = ctx.createRadialGradient(e.x, e.y, 1, e.x, e.y, 20);
+        mg.addColorStop(0, `rgba(255, 255, 255, ${pulse})`);
+        mg.addColorStop(0.55, `rgba(92, 232, 255, ${pulse * 0.6})`);
+        mg.addColorStop(1, 'rgba(0,0,0,0)');
+        ctx.fillStyle = mg;
+        ctx.beginPath();
+        ctx.arc(e.x, e.y, 20, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
       }
 
       if (e.hasCaptive) {
-        drawFighterSprite(ctx, this.atlas, e.x, e.y - 20, 0, true, 0.92);
+        drawFighterSprite(ctx, this.atlas, e.x, e.y - 20, 0, true, 0.9);
       }
     }
 
@@ -1929,67 +2137,131 @@ export class GalacticEngine {
       );
     }
 
-    // Player shots (crisp arcade red/white bolt)
+    // Player plasma laser bolts (additive glow + tapered lance core)
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
     for (const s of this.shots) {
-      const sx = Math.round(s.x);
-      const sy = Math.round(s.y);
-      ctx.fillStyle = '#f5f7ff';
-      ctx.fillRect(sx - 1, sy - 6, 3, 10);
-      ctx.fillStyle = '#ff2a3c';
-      ctx.fillRect(sx - 1, sy - 6, 3, 3);
-      ctx.fillStyle = '#38b6ff';
-      ctx.fillRect(sx - 1, sy + 3, 3, 3);
+      const sg = ctx.createLinearGradient(s.x, s.y - 10, s.x, s.y + 14);
+      sg.addColorStop(0, 'rgba(255, 255, 255, 1)');
+      sg.addColorStop(0.3, 'rgba(92, 236, 255, 0.95)');
+      sg.addColorStop(0.7, 'rgba(255, 62, 128, 0.55)');
+      sg.addColorStop(1, 'rgba(255, 62, 128, 0)');
+      ctx.fillStyle = sg;
+      ctx.beginPath();
+      ctx.roundRect(s.x - 2.6, s.y - 9, 5.2, 20, 2.6);
+      ctx.fill();
+
+      // White hot core
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath();
+      ctx.roundRect(s.x - 1.0, s.y - 8, 2.0, 11, 1.0);
+      ctx.fill();
     }
 
-    // Enemy bombs
+    // Enemy glowing plasma bolts
     for (const b of this.bombs) {
-      const bx = Math.round(b.x);
-      const by = Math.round(b.y);
-      ctx.fillStyle = '#f5f7ff';
-      ctx.fillRect(bx - 1, by - 4, 3, 9);
-      ctx.fillStyle = '#38b6ff';
-      ctx.fillRect(bx - 3, by - 1, 6, 3);
-    }
+      const bg = ctx.createRadialGradient(b.x, b.y, 0.5, b.x, b.y, 8);
+      bg.addColorStop(0, 'rgba(255, 255, 255, 1)');
+      bg.addColorStop(0.4, 'rgba(255, 110, 72, 0.85)');
+      bg.addColorStop(1, 'rgba(255, 42, 120, 0)');
+      ctx.fillStyle = bg;
+      ctx.beginPath();
+      ctx.arc(b.x, b.y, 8, 0, Math.PI * 2);
+      ctx.fill();
 
-    // Active player fighter(s)
+      ctx.fillStyle = '#fff5d6';
+      ctx.beginPath();
+      ctx.moveTo(b.x, b.y - 5.2);
+      ctx.lineTo(b.x + 3.2, b.y);
+      ctx.lineTo(b.x, b.y + 5.2);
+      ctx.lineTo(b.x - 3.2, b.y);
+      ctx.closePath();
+      ctx.fill();
+    }
+    ctx.restore();
+
+    // Active player fighter(s) with glowing thruster plumes
     const drawPlayer =
       !this.playerHidden &&
       !this.captureSeq &&
       (this.invulnTimer <= 0 || Math.floor(this.clock * 14) % 2 === 0);
     if (drawPlayer) {
       if (this.dual) {
+        this.drawThruster(ctx, this.shipX - DUAL_OFFSET, PLAYER_Y);
+        this.drawThruster(ctx, this.shipX + DUAL_OFFSET, PLAYER_Y);
         drawFighterSprite(ctx, this.atlas, this.shipX - DUAL_OFFSET, PLAYER_Y, 0, false, 1);
         drawFighterSprite(ctx, this.atlas, this.shipX + DUAL_OFFSET, PLAYER_Y, 0, false, 1);
       } else {
+        this.drawThruster(ctx, this.shipX, PLAYER_Y);
         drawFighterSprite(ctx, this.atlas, this.shipX, PLAYER_Y, 0, false, 1);
+      }
+      if (this.invulnTimer > 0) {
+        ctx.save();
+        ctx.strokeStyle = 'rgba(92, 232, 255, 0.55)';
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.arc(this.shipX, PLAYER_Y, this.dual ? 26 : 18, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
       }
     }
 
-    // 4-frame arcade explosions
+    // Expanding energy shockwaves
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    for (const sw of this.shockwaves) {
+      const p = sw.life / sw.maxLife;
+      const r = 4 + sw.maxRadius * (1 - (1 - p) * (1 - p));
+      ctx.globalAlpha = Math.max(0, 1 - p);
+      ctx.strokeStyle = sw.color;
+      ctx.lineWidth = Math.max(0.8, 3.2 * (1 - p));
+      ctx.beginPath();
+      ctx.arc(sw.x, sw.y, r, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+
+    // Glowing plasma debris particles
+    for (const pt of this.particles) {
+      const alpha = Math.max(0, 1 - pt.life / pt.maxLife);
+      ctx.globalAlpha = alpha;
+      ctx.fillStyle = pt.color;
+      ctx.beginPath();
+      ctx.arc(pt.x, pt.y, pt.size * (0.4 + alpha * 0.6), 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+
+    // Smooth supersampled explosions
     for (const ex of this.explosions) {
       const frames = ex.isPlayer ? this.atlas.playerExplosion : this.atlas.enemyExplosion;
       const idx = Math.min(frames.length - 1, Math.floor((ex.timer / ex.duration) * frames.length));
       const img = frames[idx];
-      ctx.drawImage(img, Math.round(ex.x - img.width / 2), Math.round(ex.y - img.height / 2));
+      const dw = img.width / 2;
+      const dh = img.height / 2;
+      ctx.drawImage(img, ex.x - dw / 2, ex.y - dh / 2, dw, dh);
     }
 
-    // Score popups (400 / 800 / 1600 / 1000 / 2000 / 3000)
+    // Score popups
     for (const p of this.popups) {
-      this.pixelText(ctx, p.text, p.x, p.y, 9, p.color, 'center');
+      const alpha = Math.max(0, 1 - p.timer / p.duration);
+      ctx.save();
+      ctx.globalAlpha = alpha;
+      this.pixelText(ctx, p.text, p.x, p.y, 10.5, p.color, 'center', true);
+      ctx.restore();
     }
 
-    // Center arcade announcements
+    // Center announcements
     if (this.bannerTimer > 0 && this.bannerText) {
-      this.pixelText(ctx, this.bannerText, SCREEN_W / 2, 201, 12, this.bannerColor, 'center');
+      this.pixelText(ctx, this.bannerText, SCREEN_W / 2, 200, 17, this.bannerColor, 'center', true);
       if (this.bannerSub) {
-        this.pixelText(ctx, this.bannerSub, SCREEN_W / 2, 225, 10, '#f5f7ff', 'center');
+        this.pixelText(ctx, this.bannerSub, SCREEN_W / 2, 224, 11, '#eaf2ff', 'center', true);
       }
     }
   }
 
   private drawTractorBeam(ctx: CanvasRenderingContext2D, beam: TractorBeam): void {
-    const bx = Math.round(beam.x);
-    const by = Math.round(beam.y + 12);
+    const bx = beam.x;
+    const by = beam.y + 12;
     const fullH = PLAYER_Y + 6 - by;
 
     let lengthRatio = 1;
@@ -1999,106 +2271,174 @@ export class GalacticEngine {
       lengthRatio = Math.max(0, 1 - beam.timer / 0.6);
     }
 
-    const drawH = Math.max(6, Math.floor(fullH * lengthRatio));
-    const bandColors = ['#2a8cff', '#5ce8ff', '#e8faff', '#2a8cff'];
+    const drawH = Math.max(8, fullH * lengthRatio);
+    const botHalfW = 9 + (drawH / fullH) * 32;
 
-    for (let dy = 0; dy < drawH; dy += 4) {
-      const progress = dy / fullH;
-      const halfW = 8 + progress * 29;
-      const waveIdx = Math.floor((dy - beam.waveOffset) / 9);
-      const color = bandColors[((waveIdx % bandColors.length) + bandColors.length) % bandColors.length];
-      ctx.fillStyle = color;
-      ctx.fillRect(Math.round(bx - halfW), by + dy, Math.round(halfW * 2), 3);
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+
+    // Volumetric cone fill
+    const coneGrad = ctx.createLinearGradient(bx, by, bx, by + drawH);
+    coneGrad.addColorStop(0, 'rgba(130, 245, 255, 0.55)');
+    coneGrad.addColorStop(0.5, 'rgba(42, 168, 255, 0.28)');
+    coneGrad.addColorStop(1, 'rgba(72, 232, 255, 0.08)');
+    ctx.fillStyle = coneGrad;
+    ctx.beginPath();
+    ctx.moveTo(bx - 7, by);
+    ctx.lineTo(bx + 7, by);
+    ctx.lineTo(bx + botHalfW, by + drawH);
+    ctx.lineTo(bx - botHalfW, by + drawH);
+    ctx.closePath();
+    ctx.fill();
+
+    // Glowing cone side rails
+    ctx.strokeStyle = 'rgba(120, 245, 255, 0.72)';
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.moveTo(bx - 7, by);
+    ctx.lineTo(bx - botHalfW, by + drawH);
+    ctx.moveTo(bx + 7, by);
+    ctx.lineTo(bx + botHalfW, by + drawH);
+    ctx.stroke();
+
+    // Animated pulsing energy rings
+    const ringCount = 6;
+    for (let i = 0; i < ringCount; i++) {
+      const p = ((i / ringCount + beam.waveOffset / 96) % 1 + 1) % 1;
+      const ry = by + p * drawH;
+      const rw = 8 + (ry - by) / fullH * 30;
+      const alpha = Math.sin(p * Math.PI) * 0.75;
+      ctx.strokeStyle = `rgba(180, 250, 255, ${alpha})`;
+      ctx.lineWidth = 2.0;
+      ctx.beginPath();
+      ctx.ellipse(bx, ry, rw, 3.8, 0, 0, Math.PI * 2);
+      ctx.stroke();
     }
+    ctx.restore();
   }
 
   private drawAttractTitle(ctx: CanvasRenderingContext2D): void {
-    // Crisp iconic emblem title
-    this.pixelText(ctx, 'GALACTIC 81', SCREEN_W / 2, 93, 20, '#ffe038', 'center');
-    this.pixelText(ctx, '1981 ARCADE EDITION', SCREEN_W / 2, 118, 9, '#5ce8ff', 'center');
+    // Sleek radiant title header
+    const glow = ctx.createRadialGradient(SCREEN_W / 2, 102, 8, SCREEN_W / 2, 102, 128);
+    glow.addColorStop(0, 'rgba(56, 214, 255, 0.28)');
+    glow.addColorStop(1, 'rgba(0, 0, 0, 0)');
+    ctx.fillStyle = glow;
+    ctx.fillRect(0, 48, SCREEN_W, 110);
 
-    // Score table with live animated 24x24 sprites
-    this.pixelText(ctx, '- SCORE -', SCREEN_W / 2, 162, 10, '#f5f7ff', 'center');
+    this.pixelText(ctx, 'GALACTIC 81', SCREEN_W / 2, 92, 26, '#ffe66d', 'center', true);
+    this.pixelText(ctx, 'NEO ARCADE EDITION', SCREEN_W / 2, 118, 9.5, '#5ce8ff', 'center', true);
+
+    // Sleek glass score table panel
+    ctx.fillStyle = 'rgba(10, 20, 46, 0.56)';
+    ctx.strokeStyle = 'rgba(92, 232, 255, 0.24)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.roundRect(42, 148, SCREEN_W - 84, 168, 12);
+    ctx.fill();
+    ctx.stroke();
+
+    this.pixelText(ctx, 'TARGET SCORES', SCREEN_W / 2, 165, 9, '#b8d4ff', 'center');
     const wing = Math.floor(this.clock * 3) % 2;
 
-    drawEnemySprite(ctx, this.atlas, 'boss', 2, 92, 196, 0, wing);
-    this.pixelText(ctx, '150 / 400', 128, 198, 9, '#5ce8ff', 'left');
+    drawEnemySprite(ctx, this.atlas, 'boss', 2, 96, 198, 0, wing);
+    this.pixelText(ctx, '150 / 400 PTS', 132, 199, 10.5, '#5ce8ff', 'left');
 
-    drawEnemySprite(ctx, this.atlas, 'butterfly', 1, 92, 229, 0, wing);
-    this.pixelText(ctx, ' 80 / 160', 128, 231, 9, '#5ce8ff', 'left');
+    drawEnemySprite(ctx, this.atlas, 'butterfly', 1, 96, 230, 0, wing);
+    this.pixelText(ctx, '80 / 160 PTS', 132, 231, 10.5, '#ff6ea8', 'left');
 
-    drawEnemySprite(ctx, this.atlas, 'bee', 1, 92, 262, 0, wing);
-    this.pixelText(ctx, ' 50 / 100', 128, 264, 9, '#5ce8ff', 'left');
+    drawEnemySprite(ctx, this.atlas, 'bee', 1, 96, 262, 0, wing);
+    this.pixelText(ctx, '50 / 100 PTS', 132, 263, 10.5, '#ffe66d', 'left');
 
-    drawEnemySprite(ctx, this.atlas, 'scorpion', 1, 92, 295, 0, wing);
-    this.pixelText(ctx, '1000 BONUS', 128, 297, 9, '#ffe038', 'left');
+    drawEnemySprite(ctx, this.atlas, 'scorpion', 1, 96, 294, 0, wing);
+    this.pixelText(ctx, '1000 BONUS', 132, 295, 10.5, '#7effb8', 'left');
 
     // Blinking prompt
-    if (Math.floor(this.clock * 2.5) % 2 === 0) {
-      this.pixelText(
-        ctx,
-        this.credits > 0 ? 'PRESS START BUTTON' : 'INSERT COIN / START',
-        SCREEN_W / 2,
-        348,
-        10,
-        '#f5f7ff',
-        'center'
-      );
-    }
+    const pulse = 0.55 + Math.sin(this.clock * 5) * 0.45;
+    ctx.save();
+    ctx.globalAlpha = pulse;
+    this.pixelText(
+      ctx,
+      this.credits > 0 ? 'PRESS START' : 'INSERT COIN / START',
+      SCREEN_W / 2,
+      348,
+      11.5,
+      '#eaf6ff',
+      'center',
+      true
+    );
+    ctx.restore();
 
-    this.pixelText(ctx, '1ST BONUS  20000 PTS', SCREEN_W / 2, 376, 8, '#ff8a24', 'center');
+    this.pixelText(ctx, 'EXTRA SHIP  20,000 PTS', SCREEN_W / 2, 376, 8.5, '#ff9f43', 'center');
   }
 
   private drawAttractCast(ctx: CanvasRenderingContext2D): void {
-    this.pixelText(ctx, 'ENEMY DATA', SCREEN_W / 2, 84, 12, '#ffe038', 'center');
-    this.pixelText(ctx, '24x24 · 16-ANGLE', SCREEN_W / 2, 105, 8, '#5ce8ff', 'center');
+    this.pixelText(ctx, 'ENEMY INTEL', SCREEN_W / 2, 78, 16, '#ffe66d', 'center', true);
+    this.pixelText(ctx, 'HIGH-RES · 16-ANGLE', SCREEN_W / 2, 100, 8.5, '#5ce8ff', 'center');
 
     const rot16 = Math.floor(this.castPreviewClock * 4.5) % 16;
     const wing = Math.floor(this.castPreviewClock * 3) % 2;
 
     const cast: { type: EnemyType; hp: number; label: string; sub: string; y: number; col: string }[] = [
-      { type: 'boss', hp: 2, label: 'BOSS GALAGA', sub: '2 HITS · TRACTOR BEAM', y: 153, col: '#25e070' },
-      { type: 'butterfly', hp: 1, label: 'BUTTERFLY', sub: 'ESCORT SWOOP SQUAD', y: 204, col: '#ff4270' },
-      { type: 'bee', hp: 1, label: 'BEE', sub: 'U-TURN LOOP DIVER', y: 255, col: '#ffd82e' },
+      { type: 'boss', hp: 2, label: 'BOSS GALAGA', sub: '2 HITS · TRACTOR BEAM', y: 150, col: '#48ff98' },
+      { type: 'butterfly', hp: 1, label: 'BUTTERFLY', sub: 'ESCORT SWOOP SQUAD', y: 202, col: '#ff6ea8' },
+      { type: 'bee', hp: 1, label: 'BEE DRONE', sub: 'U-TURN LOOP DIVER', y: 254, col: '#ffe66d' },
       { type: 'stingray', hp: 1, label: 'STINGRAY', sub: 'MORPH BONUS 2000', y: 306, col: '#5ce8ff' },
-      { type: 'galboss', hp: 1, label: 'FLAGSHIP', sub: 'MORPH BONUS 3000', y: 357, col: '#ffe038' },
+      { type: 'galboss', hp: 1, label: 'FLAGSHIP', sub: 'MORPH BONUS 3000', y: 358, col: '#ffbe42' },
     ];
 
     for (const c of cast) {
-      drawEnemySprite(ctx, this.atlas, c.type, c.hp, 68, c.y, rot16, wing);
-      this.pixelText(ctx, c.label, 100, c.y - 5, 9, c.col, 'left');
-      this.pixelText(ctx, c.sub, 100, c.y + 11, 7, '#cbd4ec', 'left');
+      ctx.fillStyle = 'rgba(10, 20, 46, 0.45)';
+      ctx.strokeStyle = 'rgba(92, 232, 255, 0.16)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.roundRect(28, c.y - 22, SCREEN_W - 56, 44, 10);
+      ctx.fill();
+      ctx.stroke();
+
+      drawEnemySprite(ctx, this.atlas, c.type, c.hp, 64, c.y, rot16, wing);
+      this.pixelText(ctx, c.label, 98, c.y - 6, 10.5, c.col, 'left', true);
+      this.pixelText(ctx, c.sub, 98, c.y + 10, 8, '#c6d6f0', 'left');
     }
   }
 
   private drawChallengeResult(ctx: CanvasRenderingContext2D): void {
-    this.pixelText(ctx, 'RESULTS', SCREEN_W / 2, 138, 12, '#ff2a3c', 'center');
-    this.pixelText(ctx, 'NUMBER OF HITS', SCREEN_W / 2 - 64, 192, 9, '#5ce8ff', 'left');
+    ctx.fillStyle = 'rgba(10, 20, 46, 0.65)';
+    ctx.strokeStyle = 'rgba(92, 232, 255, 0.28)';
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.roundRect(30, 114, SCREEN_W - 60, 214, 14);
+    ctx.fill();
+    ctx.stroke();
+
+    this.pixelText(ctx, 'STAGE RESULTS', SCREEN_W / 2, 142, 14, '#ff5c8a', 'center', true);
+    this.pixelText(ctx, 'NUMBER OF HITS', 50, 196, 10, '#5ce8ff', 'left');
     this.pixelText(
       ctx,
       String(this.challengeDisplayHits),
-      SCREEN_W / 2 + 114,
-      192,
-      10,
-      '#ffe038',
-      'right'
+      SCREEN_W - 50,
+      196,
+      13,
+      '#ffe66d',
+      'right',
+      true
     );
 
     if (this.challengeDisplayHits >= this.challengeHits) {
       if (this.challengeHits >= 40) {
-        this.pixelText(ctx, 'PERFECT!', SCREEN_W / 2, 244, 15, '#ff2a3c', 'center');
-        this.pixelText(ctx, 'SPECIAL BONUS', SCREEN_W / 2, 276, 10, '#ffe038', 'center');
-        this.pixelText(ctx, '10000 PTS', SCREEN_W / 2, 300, 12, '#f5f7ff', 'center');
+        this.pixelText(ctx, 'PERFECT!', SCREEN_W / 2, 246, 20, '#ff5c8a', 'center', true);
+        this.pixelText(ctx, 'SPECIAL BONUS', SCREEN_W / 2, 276, 10, '#ffe66d', 'center');
+        this.pixelText(ctx, '10,000 PTS', SCREEN_W / 2, 300, 14, '#f2f7ff', 'center', true);
       } else {
-        this.pixelText(ctx, 'BONUS', SCREEN_W / 2 - 64, 248, 10, '#5ce8ff', 'left');
+        this.pixelText(ctx, 'BONUS', 50, 252, 11, '#5ce8ff', 'left');
         this.pixelText(
           ctx,
           `${this.challengeHits * SCORE_TABLE.challengeHit}`,
-          SCREEN_W / 2 + 114,
-          248,
-          10,
-          '#ffe038',
-          'right'
+          SCREEN_W - 50,
+          252,
+          13,
+          '#ffe66d',
+          'right',
+          true
         );
       }
     }
@@ -2106,21 +2446,32 @@ export class GalacticEngine {
 
   private drawGameOver(ctx: CanvasRenderingContext2D): void {
     const ratio = this.shotsFired > 0 ? ((this.hits / this.shotsFired) * 100).toFixed(1) : '0.0';
-    this.pixelText(ctx, 'GAME OVER', SCREEN_W / 2, 123, 16, '#ff2a3c', 'center');
-    this.pixelText(ctx, '- RESULTS -', SCREEN_W / 2, 174, 10, '#ffe038', 'center');
 
-    this.pixelText(ctx, 'SHOTS FIRED', 38, 219, 9, '#5ce8ff', 'left');
-    this.pixelText(ctx, String(this.shotsFired), 298, 219, 9, '#f5f7ff', 'right');
+    ctx.fillStyle = 'rgba(10, 18, 42, 0.72)';
+    ctx.strokeStyle = 'rgba(255, 76, 120, 0.35)';
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.roundRect(28, 96, SCREEN_W - 56, 218, 14);
+    ctx.fill();
+    ctx.stroke();
 
-    this.pixelText(ctx, 'NUMBER OF HITS', 38, 252, 9, '#5ce8ff', 'left');
-    this.pixelText(ctx, String(this.hits), 298, 252, 9, '#f5f7ff', 'right');
+    this.pixelText(ctx, 'GAME OVER', SCREEN_W / 2, 128, 20, '#ff4d7d', 'center', true);
+    this.pixelText(ctx, 'COMBAT SUMMARY', SCREEN_W / 2, 168, 9, '#b8d4ff', 'center');
 
-    this.pixelText(ctx, 'HIT-MISS RATIO', 38, 285, 9, '#ffe038', 'left');
-    this.pixelText(ctx, `${ratio}%`, 298, 285, 9, '#ffe038', 'right');
+    this.pixelText(ctx, 'SHOTS FIRED', 48, 208, 10, '#5ce8ff', 'left');
+    this.pixelText(ctx, String(this.shotsFired), SCREEN_W - 48, 208, 11, '#f2f7ff', 'right');
 
-    if (Math.floor(this.clock * 2.5) % 2 === 0) {
-      this.pixelText(ctx, 'PRESS START', SCREEN_W / 2, 348, 10, '#f5f7ff', 'center');
-    }
+    this.pixelText(ctx, 'NUMBER OF HITS', 48, 242, 10, '#5ce8ff', 'left');
+    this.pixelText(ctx, String(this.hits), SCREEN_W - 48, 242, 11, '#f2f7ff', 'right');
+
+    this.pixelText(ctx, 'HIT RATIO', 48, 276, 10, '#ffe66d', 'left');
+    this.pixelText(ctx, `${ratio}%`, SCREEN_W - 48, 276, 12, '#ffe66d', 'right', true);
+
+    const pulse = 0.55 + Math.sin(this.clock * 5) * 0.45;
+    ctx.save();
+    ctx.globalAlpha = pulse;
+    this.pixelText(ctx, 'PRESS START', SCREEN_W / 2, 352, 12, '#eaf6ff', 'center', true);
+    ctx.restore();
   }
 
   private pixelText(
@@ -2130,12 +2481,23 @@ export class GalacticEngine {
     y: number,
     size: number,
     color: string,
-    align: CanvasTextAlign = 'left'
+    align: CanvasTextAlign = 'left',
+    glow = false
   ): void {
-    ctx.font = `${size}px "Press Start 2P", monospace`;
+    ctx.save();
+    ctx.font = `700 ${size}px "Orbitron", "Noto Sans KR", sans-serif`;
     ctx.textAlign = align;
     ctx.textBaseline = 'middle';
+    if (glow) {
+      ctx.shadowColor = color;
+      ctx.shadowBlur = 10;
+    } else {
+      ctx.shadowColor = 'rgba(0, 0, 0, 0.72)';
+      ctx.shadowBlur = 4;
+      ctx.shadowOffsetY = 1;
+    }
     ctx.fillStyle = color;
-    ctx.fillText(text, Math.round(x), Math.round(y));
+    ctx.fillText(text, x, y);
+    ctx.restore();
   }
 }

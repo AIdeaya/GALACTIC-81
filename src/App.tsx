@@ -199,17 +199,17 @@ export default function App() {
     snap.mode === 'ATTRACT_TITLE' || snap.mode === 'ATTRACT_CAST' || snap.mode === 'ATTRACT_DEMO';
 
   return (
-    <main className="h-[100dvh] w-full flex flex-col items-center justify-center safe-shell select-none overflow-hidden bg-[#05060b] text-[#e5e9f5]">
+    <main className="h-[100dvh] w-full flex flex-col items-center justify-center safe-shell select-none overflow-hidden text-[#eaf2ff]">
       <div className="w-full max-w-[560px] h-full flex flex-col items-center justify-center gap-2.5 sm:gap-3">
-        {/* CRT Monitor Bezel */}
+        {/* Modern Sci-Fi Glass Display Frame */}
         <div className="relative flex-1 min-h-0 w-full flex items-center justify-center">
-          <div className="relative h-full max-h-full aspect-[336/432] max-w-full rounded-[18px] p-[8px] sm:p-[12px] bg-[#141824] border border-white/[0.08] crt-glass">
-            {/* Inner recessed screen frame */}
-            <div className="relative h-full w-full rounded-[8px] overflow-hidden bg-black">
+          <div className="relative h-full max-h-full aspect-[336/432] max-w-full rounded-[20px] p-[7px] sm:p-[10px] sci-fi-frame">
+            {/* Inner deep-space display */}
+            <div className="relative h-full w-full rounded-[13px] overflow-hidden bg-[#04081a] sci-fi-screen">
               <canvas
                 ref={canvasRef}
-                width={336}
-                height={432}
+                width={672}
+                height={864}
                 tabIndex={0}
                 onPointerDown={handleCanvasPointerDown}
                 onPointerMove={handleCanvasPointerMove}
@@ -217,11 +217,8 @@ export default function App() {
                 onPointerCancel={endCanvasDrag}
                 onLostPointerCapture={endCanvasDrag}
                 aria-label="GALACTIC 81 아케이드 게임 화면 (좌우 터치 드래그로 이동)"
-                className="block h-full w-full arcade-canvas outline-none touch-none cursor-crosshair"
+                className="block h-full w-full space-canvas outline-none touch-none cursor-crosshair"
               />
-              {/* Subtle phosphor bloom & scanlines */}
-              <div aria-hidden="true" className="pointer-events-none absolute inset-0 crt-bloom" />
-              <div aria-hidden="true" className="pointer-events-none absolute inset-0 crt-scanlines" />
             </div>
           </div>
         </div>
